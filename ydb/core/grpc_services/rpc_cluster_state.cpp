@@ -40,6 +40,11 @@ using namespace Ydb;
 using TEvClusterStateRequest = TGrpcRequestOperationCall<Ydb::Monitoring::ClusterStateRequest, Ydb::Monitoring::ClusterStateResponse>;
 
 class TClusterStateRPC : public TRpcRequestActor<TClusterStateRPC, TEvClusterStateRequest, true> {
+    enum EWakeupTag : ui64 {
+        FinishCollection,
+        PollCounters,
+    };
+
 public:
     using TRpcRequestActor::TRpcRequestActor;
     using TThis = TClusterStateRPC;
@@ -142,8 +147,6 @@ public:
     TVector<TVector<std::pair<TString, TInstant>>> Counters;
     TVector<TEvInterconnect::TNodeInfo> Nodes;
     NKikimrClusterStateInfoProto::TClusterStateInfo State;
-    TInstant Started;
-    TDuration Duration;
     TDuration Period;
     bool Sanitize;
     bool CountersOnly;
@@ -167,7 +170,6 @@ public:
 
     void HandleBrowse(TEvInterconnect::TEvNodesInfo::TPtr& ev, const TActorContext &ctx) {
         Nodes = ev->Get()->Nodes;
-        CountersOnly = GetProtoRequest()->counters_only();
         if (!CountersOnly) {
             RequestSession();
             RequestHealthCheck();
@@ -193,7 +195,7 @@ public:
         RequestCounters();
         Period = TDuration::Seconds(GetProtoRequest()->period_seconds());
         if (Period > TDuration::Zero()) {
-            Schedule(Period, new TEvents::TEvWakeup());
+            Schedule(Period, new TEvents::TEvWakeup(EWakeupTag::PollCounters));
         }
         if (NodeRequested.size() > 0) {
             TBase::Become(&TThis::StateRequestedNodeInfo);
@@ -388,9 +390,9 @@ public:
         Send(nameserviceId, new TEvInterconnect::TEvListNodes());
         TBase::Become(&TThis::StateRequestedBrowse);
         Sanitize = !GetProtoRequest()->no_sanitize();
-        Duration = TDuration::Seconds(GetProtoRequest()->duration_seconds() ? GetProtoRequest()->duration_seconds() : defaultDurationSec);
-        Started = TInstant::Now();
-        Schedule(Duration, new TEvents::TEvWakeup());
+        CountersOnly = GetProtoRequest()->counters_only();
+        const ui32 durationSec = GetProtoRequest()->duration_seconds();
+        Schedule(TDuration::Seconds(durationSec ? durationSec : defaultDurationSec), new TEvents::TEvWakeup(EWakeupTag::FinishCollection));
     }
 
     void RequestCounters() {
@@ -413,14 +415,17 @@ public:
         }
 
     }
-    void Wakeup() {
-        if (Period > TDuration::Zero()) {
-            CountersNextBlock = true;
-            RequestCounters();
-            Schedule(Period, new TEvents::TEvWakeup());
-        }
-        if (TInstant::Now() - Started >= Duration) {
-            ReplyAndPassAway();
+
+    void Handle(TEvents::TEvWakeup::TPtr& ev) {
+        switch (ev->Get()->Tag) {
+            case EWakeupTag::FinishCollection:
+                ReplyAndPassAway();
+                break;
+            case EWakeupTag::PollCounters:
+                CountersNextBlock = true;
+                RequestCounters();
+                Schedule(Period, new TEvents::TEvWakeup(EWakeupTag::PollCounters));
+                break;
         }
     }
 
@@ -435,7 +440,7 @@ public:
     STFUNC(StateRequestedBrowse) {
         switch (ev->GetTypeRewrite()) {
             HFunc(TEvInterconnect::TEvNodesInfo, HandleBrowse);
-            cFunc(TEvents::TSystem::Wakeup, Wakeup);
+            hFunc(TEvents::TEvWakeup, Handle);
         }
     }
 
@@ -453,7 +458,7 @@ public:
             hFunc(NKikimr::TEvNodeWardenStorageConfig, Handle);
             hFunc(NKikimr::NCountersInfo::TEvCountersInfoResponse, Handle);
             hFunc(TEvInterconnect::TEvNodeDisconnected, Disconnected);
-            cFunc(TEvents::TSystem::Wakeup, Wakeup);
+            hFunc(TEvents::TEvWakeup, Handle);
             hFunc(NHealthCheck::TEvSelfCheckResult, Handle);
             hFunc(NKikimr::NStorage::TEvNodeConfigInvokeOnRootResult, HandleResult);
             hFunc(NKikimr::NCms::TEvCms::TEvGetSentinelStateResponse, HandleResult);

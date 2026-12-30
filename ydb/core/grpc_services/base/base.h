@@ -1857,12 +1857,14 @@ using TGrpcRequestNoOperationCall = TGrpcRequestCall<TReq, TResp, false, Runtime
 // Special case: calls without auth
 template <typename TReq, typename TResp, bool IsOperation, NRuntimeEvents::EType RuntimeEventType = NRuntimeEvents::EType::COMMON, class TMethodAccessorTraits = TYdbGrpcMethodAccessorTraits<TReq, TResp, IsOperation>>
 class TGrpcRequestCallNoAuth : public TGrpcRequestCall<TReq, TResp, IsOperation, RuntimeEventType, TMethodAccessorTraits> {
-public:
-    using TGrpcRequestCall<TReq, TResp, IsOperation, RuntimeEventType, TMethodAccessorTraits>::TGrpcRequestCall;
+    using TBase = TGrpcRequestCall<TReq, TResp, IsOperation, RuntimeEventType, TMethodAccessorTraits>;
 
-    const NYdbGrpc::TAuthState& GetAuthState() const override {
-        static NYdbGrpc::TAuthState noAuthState(false);
-        return noAuthState;
+public:
+    template <typename TCallback>
+    TGrpcRequestCallNoAuth(NYdbGrpc::IRequestContextBase* ctx, TCallback&& cb, TRequestAuxSettings auxSettings = {})
+        : TBase(ctx, std::forward<TCallback>(cb), std::move(auxSettings))
+    {
+        ctx->GetAuthState().NeedAuth = false;
     }
 };
 
@@ -1908,7 +1910,9 @@ public:
     TGRpcRequestWrapperNoAuth(NYdbGrpc::IRequestContextBase* ctx)
         : TGRpcRequestWrapperImpl<TRpcId, TReq, TResp, IsOperation,
             TGRpcRequestWrapperNoAuth<TRpcId, TReq, TResp, IsOperation, RlMode>>(ctx)
-    { }
+    {
+        ctx->GetAuthState().NeedAuth = false;
+    }
 
     TRateLimiterMode GetRlMode() const override {
         return RateLimitMode;
@@ -1916,11 +1920,6 @@ public:
 
     bool TryCustomAttributeProcess(const NKikimrScheme::TEvDescribeSchemeResult&, ICheckerIface*) override {
         return false;
-    }
-
-    const NYdbGrpc::TAuthState& GetAuthState() const override {
-        static NYdbGrpc::TAuthState noAuthState(false);
-        return noAuthState;
     }
 };
 
